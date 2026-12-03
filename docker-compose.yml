@@ -1,0 +1,225 @@
+# Home server stack. All settings live in .env (copy .env.example -> .env).
+# Start:  docker compose up -d
+#
+# Network layout
+#   gluetun (Windscribe VPN) -> sabnzbd, prowlarr, sonarr, radarr, bazarr
+#       These share gluetun's network namespace. If the VPN drops, they have no
+#       internet (kill switch). They reach each other at "localhost:<port>".
+#   default network -> jellyfin, seerr, immich, cloudflared, backup
+#       cloudflared is deliberately NOT behind the VPN.
+
+name: homeserver
+
+x-common: &common
+  restart: unless-stopped
+  environment: &common-env
+    PUID: ${PUID}
+    PGID: ${PGID}
+    TZ: ${TZ}
+
+services:
+  # ---------------------------------------------------------------- VPN
+  gluetun:
+    image: qmcgaw/gluetun:v3
+    container_name: gluetun
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      TZ: ${TZ}
+      VPN_SERVICE_PROVIDER: windscribe
+      VPN_TYPE: ${VPN_TYPE:-wireguard}
+      # WireGuard (generate a config at windscribe.com -> Config Generators)
+      WIREGUARD_PRIVATE_KEY: ${WIREGUARD_PRIVATE_KEY:-}
+      WIREGUARD_ADDRESSES: ${WIREGUARD_ADDRESSES:-}
+      WIREGUARD_PRESHARED_KEY: ${WIREGUARD_PRESHARED_KEY:-}
+      # OpenVPN alternative (use the special OpenVPN credentials, not your login)
+      OPENVPN_USER: ${OPENVPN_USER:-}
+      OPENVPN_PASSWORD: ${OPENVPN_PASSWORD:-}
+      SERVER_COUNTRIES: ${VPN_COUNTRIES:-}
+      # Allow cloudflared/other containers + LAN to reach the proxied apps
+      FIREWALL_OUTBOUND_SUBNETS: ${LAN_SUBNET:-192.168.0.0/16},172.16.0.0/12
+      DNS_ADDRESS: 127.0.0.1
+    ports:
+      # Published on loopback only; cloudflared reaches them over the docker network.
+      - ${BIND_IP:-127.0.0.1}:8080:8080   # sabnzbd
+      - ${BIND_IP:-127.0.0.1}:9696:9696   # prowlarr
+      - ${BIND_IP:-127.0.0.1}:8989:8989   # sonarr
+      - ${BIND_IP:-127.0.0.1}:7878:7878   # radarr
+      - ${BIND_IP:-127.0.0.1}:6767:6767   # bazarr
+    volumes:
+      - ${CONFIG_ROOT}/gluetun:/gluetun:z
+
+  # ---------------------------------------------------------------- Usenet + *arr (behind VPN)
+  sabnzbd:
+    <<: *common
+    image: lscr.io/linuxserver/sabnzbd:latest
+    container_name: sabnzbd
+    network_mode: service:gluetun
+    depends_on:
+      gluetun: { condition: service_healthy }
+    volumes:
+      - ${CONFIG_ROOT}/sabnzbd:/config:z
+      - ${DATA_ROOT}:/data:z
+
+  prowlarr:
+    <<: *common
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    network_mode: service:gluetun
+    depends_on:
+      gluetun: { condition: service_healthy }
+    volumes:
+      - ${CONFIG_ROOT}/prowlarr:/config:z
+
+  sonarr:
+    <<: *common
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    network_mode: service:gluetun
+    depends_on:
+      gluetun: { condition: service_healthy }
+    volumes:
+      - ${CONFIG_ROOT}/sonarr:/config:z
+      - ${DATA_ROOT}:/data:z
+
+  radarr:
+    <<: *common
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    network_mode: service:gluetun
+    depends_on:
+      gluetun: { condition: service_healthy }
+    volumes:
+      - ${CONFIG_ROOT}/radarr:/config:z
+      - ${DATA_ROOT}:/data:z
+
+  bazarr:
+    <<: *common
+    image: lscr.io/linuxserver/bazarr:latest
+    container_name: bazarr
+    network_mode: service:gluetun
+    depends_on:
+      gluetun: { condition: service_healthy }
+    volumes:
+      - ${CONFIG_ROOT}/bazarr:/config:z
+      - ${DATA_ROOT}/media:/data/media:z
+
+  # ---------------------------------------------------------------- Media server + requests
+  jellyfin:
+    <<: *common
+    image: lscr.io/linuxserver/jellyfin:latest
+    container_name: jellyfin
+    ports:
+      - ${BIND_IP:-127.0.0.1}:8096:8096
+    volumes:
+      - ${CONFIG_ROOT}/jellyfin:/config:z
+      - ${DATA_ROOT}/media:/data/media:ro,z
+    # Hardware transcoding (Intel/AMD): uncomment
+    # devices:
+    #   - /dev/dri:/dev/dri
+
+  seerr:
+    image: ghcr.io/seerr-team/seerr:latest
+    container_name: seerr
+    restart: unless-stopped
+    init: true
+    environment:
+      TZ: ${TZ}
+    ports:
+      - ${BIND_IP:-127.0.0.1}:5055:5055
+    volumes:
+      - ${CONFIG_ROOT}/seerr:/app/config:z
+
+  # ---------------------------------------------------------------- Immich (photos)
+  immich-server:
+    image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION:-release}
+    container_name: immich-server
+    restart: unless-stopped
+    depends_on: [immich-redis, immich-db]
+    environment:
+      TZ: ${TZ}
+      DB_HOSTNAME: immich-db
+      DB_USERNAME: immich
+      DB_PASSWORD: ${IMMICH_DB_PASSWORD}
+      DB_DATABASE_NAME: immich
+      REDIS_HOSTNAME: immich-redis
+    ports:
+      # LAN-reachable so the phone app can upload big videos at home (bypasses Cloudflare's 100 MB cap)
+      - ${IMMICH_BIND_IP:-0.0.0.0}:2283:2283
+    volumes:
+      - ${PHOTOS_ROOT}:/data:z
+      - /etc/localtime:/etc/localtime:ro
+    healthcheck:
+      disable: false
+
+  immich-machine-learning:
+    image: ghcr.io/immich-app/immich-machine-learning:${IMMICH_VERSION:-release}
+    container_name: immich-ml
+    restart: unless-stopped
+    volumes:
+      - ${CONFIG_ROOT}/immich-ml-cache:/cache:z
+
+  immich-redis:
+    image: docker.io/valkey/valkey:8-bookworm
+    container_name: immich-redis
+    restart: unless-stopped
+    healthcheck:
+      test: redis-cli ping || exit 1
+
+  immich-db:
+    image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0
+    container_name: immich-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: immich
+      POSTGRES_PASSWORD: ${IMMICH_DB_PASSWORD}
+      POSTGRES_DB: immich
+      POSTGRES_INITDB_ARGS: --data-checksums
+    volumes:
+      # Keep the DB on local disk (not a network share).
+      - ${CONFIG_ROOT}/immich-db:/var/lib/postgresql/data:z
+    shm_size: 128mb
+
+  # ---------------------------------------------------------------- Photo-only backup
+  # Immich writes a daily DB dump into ${PHOTOS_ROOT}/backups, so backing up
+  # PHOTOS_ROOT captures originals + DB. Thumbnails and transcodes are
+  # regenerable, so they are excluded. Encrypted, deduplicated, offsite (restic).
+  photo-backup:
+    image: mazzolino/restic:latest
+    container_name: photo-backup
+    restart: unless-stopped
+    hostname: homeserver
+    environment:
+      TZ: ${TZ}
+      RESTIC_REPOSITORY: ${RESTIC_REPOSITORY}
+      RESTIC_PASSWORD: ${RESTIC_PASSWORD}
+      B2_ACCOUNT_ID: ${B2_ACCOUNT_ID:-}
+      B2_ACCOUNT_KEY: ${B2_ACCOUNT_KEY:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      BACKUP_CRON: "0 30 3 * * *"
+      RESTIC_BACKUP_SOURCES: /data
+      RESTIC_BACKUP_ARGS: >-
+        --exclude /data/thumbs
+        --exclude /data/encoded-video
+        --exclude /data/upload/*/.tmp
+        --verbose
+      RESTIC_FORGET_ARGS: --keep-daily 7 --keep-weekly 5 --keep-monthly 12 --keep-yearly 3
+      PRUNE_CRON: "0 0 4 * * 0"
+      CHECK_CRON: "0 0 5 1 * *"
+      RESTIC_CHECK_ARGS: --read-data-subset=5%
+    volumes:
+      - ${PHOTOS_ROOT}:/data:ro,z
+
+  # ---------------------------------------------------------------- Cloudflare Tunnel
+  # Not behind the VPN: the tunnel is outbound to Cloudflare, no open ports.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
