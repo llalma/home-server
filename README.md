@@ -79,6 +79,10 @@ Because the VPN apps share one network namespace, they talk to each other on `lo
 - Seerr and Jellyfin are outside the VPN, so use `http://gluetun:8989` and `http://gluetun:7878` to reach Sonarr and Radarr.
 - Always use `/data/...` paths in every app. That keeps imports as hardlinks.
 
+## Recyclarr and API keys
+
+`./init.sh` generates fixed API keys for Prowlarr, Sonarr and Radarr into `.env`. The containers read them as `*__AUTH__APIKEY`, so the keys are the same on every start. Use them when linking apps in the UI. `recyclarr` syncs TRaSH Guides quality profiles from `recyclarr/recyclarr.yml` daily. The template names in that file are from memory and may have changed. Run `docker compose exec recyclarr recyclarr list templates` to check, and `recyclarr sync --preview` to dry-run. Prowlarr indexers, app links and download clients still need the one-time UI setup above.
+
 ## Photo backup
 
 `photo-backup` runs restic nightly at 03:30 against `PHOTOS_ROOT` (originals plus Immich's automatic daily DB dump in `backups/`). It skips `thumbs/` and `encoded-video/`, which Immich can regenerate. Data is encrypted client-side, deduplicated, and pruned (7 daily, 5 weekly, 12 monthly, 3 yearly).

@@ -57,6 +57,17 @@ if [[ ! -f .env ]]; then
   FILL_ENV=1
 fi
 
+# Generate fixed *arr API keys if blank (32 hex chars)
+for k in PROWLARR_API_KEY SONARR_API_KEY RADARR_API_KEY; do
+  if ! grep -Eq "^${k}=.+" .env; then
+    if grep -q "^${k}=" .env; then
+      sed -i "s|^${k}=.*|${k}=$(openssl rand -hex 16)|" .env
+    else
+      echo "${k}=$(openssl rand -hex 16)" >> .env
+    fi
+  fi
+done
+
 # shellcheck disable=SC1091
 set -a; source .env; set +a
 
