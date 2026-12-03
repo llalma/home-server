@@ -119,14 +119,14 @@ services:
   # Syncs TRaSH Guides quality profiles/custom formats into Sonarr and Radarr.
   # Config: ./recyclarr/recyclarr.yml. Not behind the VPN; reaches the apps via gluetun.
   recyclarr:
-    image: ghcr.io/recyclarr/recyclarr:latest
+    image: ghcr.io/recyclarr/recyclarr:9
     container_name: recyclarr
     restart: unless-stopped
     user: ${PUID}:${PGID}
     depends_on: [sonarr, radarr]
     environment:
       TZ: ${TZ}
-      CRON_SCHEDULE: "@daily"
+      RECYCLARR_API_KEY: ${RECYCLARR_API_KEY}   # server mode requires >= 32 chars
       SONARR_API_KEY: ${SONARR_API_KEY}
       RADARR_API_KEY: ${RADARR_API_KEY}
     volumes:

@@ -58,12 +58,14 @@ if [[ ! -f .env ]]; then
 fi
 
 # Generate fixed *arr API keys if blank (32 hex chars)
-for k in PROWLARR_API_KEY SONARR_API_KEY RADARR_API_KEY; do
+# *arr keys are 32 hex chars; Recyclarr's server key must be >= 32 chars (we use 64).
+for k in PROWLARR_API_KEY SONARR_API_KEY RADARR_API_KEY RECYCLARR_API_KEY; do
+  n=16; [[ $k == RECYCLARR_API_KEY ]] && n=32
   if ! grep -Eq "^${k}=.+" .env; then
     if grep -q "^${k}=" .env; then
-      sed -i "s|^${k}=.*|${k}=$(openssl rand -hex 16)|" .env
+      sed -i "s|^${k}=.*|${k}=$(openssl rand -hex $n)|" .env
     else
-      echo "${k}=$(openssl rand -hex 16)" >> .env
+      echo "${k}=$(openssl rand -hex $n)" >> .env
     fi
   fi
 done
