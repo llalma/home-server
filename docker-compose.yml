@@ -17,6 +17,20 @@ x-common: &common
     PGID: ${PGID}
     TZ: ${TZ}
 
+x-restic: &restic
+  image: mazzolino/restic:latest
+  restart: unless-stopped
+  hostname: homeserver
+
+x-restic-env: &restic-env
+  TZ: ${TZ}
+  RESTIC_REPOSITORY: ${RESTIC_REPOSITORY}
+  RESTIC_PASSWORD: ${RESTIC_PASSWORD}
+  B2_ACCOUNT_ID: ${B2_ACCOUNT_ID:-}
+  B2_ACCOUNT_KEY: ${B2_ACCOUNT_KEY:-}
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+
 services:
   # ---------------------------------------------------------------- VPN
   gluetun:
@@ -139,13 +153,13 @@ services:
     image: lscr.io/linuxserver/jellyfin:latest
     container_name: jellyfin
     ports:
-      - ${BIND_IP:-127.0.0.1}:8096:8096
+      # LAN-reachable so TVs/apps can connect directly (no Cloudflare). 127.0.0.1 to disable.
+      - ${JELLYFIN_BIND_IP:-0.0.0.0}:8096:8096
     volumes:
       - ${CONFIG_ROOT}/jellyfin:/config:z
       - ${DATA_ROOT}/media:/data/media:ro,z
-    # Hardware transcoding (Intel/AMD): uncomment
-    # devices:
-    #   - /dev/dri:/dev/dri
+    # GPU passthrough comes from docker-compose.gpu-*.yml, selected by init.sh via
+    # COMPOSE_FILE in .env. Then enable it in Jellyfin: Dashboard -> Playback -> Transcoding.
 
   seerr:
     image: ghcr.io/seerr-team/seerr:latest
@@ -213,19 +227,14 @@ services:
   # Immich writes a daily DB dump into ${PHOTOS_ROOT}/backups, so backing up
   # PHOTOS_ROOT captures originals + DB. Thumbnails and transcodes are
   # regenerable, so they are excluded. Encrypted, deduplicated, offsite (restic).
+  # One image, three single-purpose containers: BACKUP_CRON, PRUNE_CRON and
+  # CHECK_CRON are mutually exclusive within one container. Only photo-backup
+  # initialises the repo; the others set SKIP_INIT to avoid corrupting it.
   photo-backup:
-    image: mazzolino/restic:latest
+    <<: *restic
     container_name: photo-backup
-    restart: unless-stopped
-    hostname: homeserver
     environment:
-      TZ: ${TZ}
-      RESTIC_REPOSITORY: ${RESTIC_REPOSITORY}
-      RESTIC_PASSWORD: ${RESTIC_PASSWORD}
-      B2_ACCOUNT_ID: ${B2_ACCOUNT_ID:-}
-      B2_ACCOUNT_KEY: ${B2_ACCOUNT_KEY:-}
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      <<: *restic-env
       BACKUP_CRON: "0 30 3 * * *"
       RESTIC_BACKUP_SOURCES: /data
       RESTIC_BACKUP_ARGS: >-
@@ -233,12 +242,28 @@ services:
         --exclude /data/encoded-video
         --exclude /data/upload/*/.tmp
         --verbose
-      RESTIC_FORGET_ARGS: --keep-daily 7 --keep-weekly 5 --keep-monthly 12 --keep-yearly 3
-      PRUNE_CRON: "0 0 4 * * 0"
-      CHECK_CRON: "0 0 5 1 * *"
-      RESTIC_CHECK_ARGS: --read-data-subset=5%
     volumes:
       - ${PHOTOS_ROOT}:/data:ro,z
+
+  photo-backup-prune:
+    <<: *restic
+    container_name: photo-backup-prune
+    environment:
+      <<: *restic-env
+      SKIP_INIT: "true"
+      PRUNE_CRON: "0 0 4 * * 0"
+      RESTIC_FORGET_ARGS: --keep-daily 7 --keep-weekly 5 --keep-monthly 12 --keep-yearly 3
+    depends_on: [photo-backup]
+
+  photo-backup-check:
+    <<: *restic
+    container_name: photo-backup-check
+    environment:
+      <<: *restic-env
+      SKIP_INIT: "true"
+      CHECK_CRON: "0 0 5 1 * *"
+      RESTIC_CHECK_ARGS: --read-data-subset=5%
+    depends_on: [photo-backup]
 
   # ---------------------------------------------------------------- Cloudflare Tunnel
   # Not behind the VPN: the tunnel is outbound to Cloudflare, no open ports.

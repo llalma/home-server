@@ -1,0 +1,6 @@
+# Intel / AMD GPU (VAAPI/QSV). Selected by init.sh through COMPOSE_FILE in .env.
+# The linuxserver image adds its user to the render/video group automatically.
+services:
+  jellyfin:
+    devices:
+      - /dev/dri:/dev/dri

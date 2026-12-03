@@ -1,0 +1,14 @@
+# NVIDIA GPU (NVENC). Needs the NVIDIA driver and nvidia-container-toolkit on the host;
+# init.sh installs the toolkit. Selected through COMPOSE_FILE in .env.
+services:
+  jellyfin:
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: all
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
